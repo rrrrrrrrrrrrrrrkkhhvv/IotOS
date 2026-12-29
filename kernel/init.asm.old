@@ -1,0 +1,164 @@
+; uses ai
+bits 32
+extern kmain
+DEFAULT REL
+global _start
+
+section .bss
+    alignb 16
+stack_bottom:
+    resb 16384
+stack_top:
+    alignb 4096
+p4_table: resb 4096
+p3_table: resb 4096
+p2_table: resb 4096
+alignb 16
+tss:
+    resb 104
+    alignb 16
+ist_1_bottom:
+    resb 0x1000
+ist_1_top:
+
+section .multiboot
+align 8
+header_start:
+    dd 0xE85250D6
+    dd 0x0
+    dd header_end - header_start
+    dd 0x100000000 - (0xE85250D6 + 0 + (header_end - header_start))
+align 8
+info_start:
+    dw 0x0001
+    dw 0x0000
+    dd (info_end - info_start)
+    dd 4
+    dd 8
+info_end:
+align 8
+    dw 0
+    dw 0
+    dd 8
+header_end:
+
+section .text
+_start:
+    mov edi, ebx
+    mov esi, eax
+    mov eax, 0x80000000
+    cpuid
+    cmp eax, 0x80000001
+    jb _no_x64
+    mov eax, 0x80000001
+    cpuid
+    test edx, 0x20000000
+    jz _no_x64
+
+    mov eax, p3_table
+    or eax, 0b11                ; present + writable
+    mov [p4_table], eax
+
+    mov eax, p2_table
+    or eax, 0b11
+    mov [p3_table], eax
+
+    mov word [tss + 0x66], 104
+    mov eax, tss
+    mov [gdt64.isr + 2], ax         ; base bits 0-15
+    shr eax, 16
+    mov [gdt64.isr + 4], al         ; base bits 16-23
+    mov [gdt64.isr + 7], ah         ; base bits 24-31
+
+    mov ecx, 0
+.map_p2:
+    mov eax, 0x200000           ; 2 MiB
+    mul ecx
+    or eax, 0b10000011          ; present + writable + huge page
+    mov [p2_table + ecx * 8], eax
+    inc ecx
+    cmp ecx, 512
+    jne .map_p2
+
+    mov eax, cr4
+    or eax, 1 << 5              ; PAE
+    mov cr4, eax
+
+    mov eax, p4_table
+    mov cr3, eax
+
+    mov ecx, 0xC0000080         ; EFER MSR
+    rdmsr
+    or eax, 1 << 8              ; LME
+    wrmsr
+
+    mov eax, cr0
+    or eax, 1 << 31             ; paging
+    mov cr0, eax
+
+    lgdt [gdt64.pointer]
+    jmp gdt64.code:long_start
+
+_no_x64:
+    mov ecx, (_end_unsupported_str - _unsupported_str)
+    mov ebx, 0
+    mov ah, 0x0F
+_print_unsupported:
+    mov al, [ebx + _unsupported_str]
+    mov [ebx*2 + 0xB8000], ax
+
+    add ebx, 1
+    sub ecx, 1
+    jnz _print_unsupported
+
+_halt:
+    cli
+    hlt
+    jmp _halt
+
+section .rodata
+_unsupported_str:
+    db 0x49, 0x6F, 0x74, 0x4F, 0x53, 0x20, 0x64, 0x6F, 0x65, 0x73, 0x20, 0x6E, 0x6F, 0x74, 0x20, 0x73, 0x75,
+    0x70, 0x70, 0x6F, 0x72, 0x74, 0x20, 0x78, 0x38, 0x36
+_end_unsupported_str:
+
+section .data
+gdt64:
+    dq 0                                    ; null
+.code: equ $ - gdt64
+    dq 0x00209A0000000000                   ; 64-bit code
+.data: equ $ - gdt64
+    dq 0x0000920000000000
+.isr: equ $ - gdt64
+    dw 0x0067
+    dw 0x0000
+    db 0x00
+    db 0x89
+    db 0x00
+    db 0x00
+    dd 0x00000000
+    dd 0x00000000
+.pointer:
+    dw $ - gdt64 - 1
+    dq gdt64
+
+section .text
+bits 64
+long_start:
+    mov qword [tss + 0x24], ist_1_top
+    mov ax, gdt64.data
+    mov ss, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov rsp, stack_top
+    mov edi, edi                            ; zero the upper halves
+    mov esi, esi
+    mov ax, gdt64.isr
+    ltr ax
+    call kmain
+    cli
+.hang:
+    hlt
+    jmp .hang

@@ -1,0 +1,6 @@
+isodir/
+build/
+disk.image
+latest.log
+qemu.log
+os.iso
